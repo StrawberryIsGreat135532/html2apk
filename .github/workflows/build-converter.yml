@@ -25,7 +25,7 @@ jobs:
           res_dir = Path("build_conv/res/mipmap-xxxhdpi")
           res_dir.mkdir(parents=True, exist_ok=True)
           w, h = 192, 192
-          row = b"\x00" + (b"\x16\xa3\x4a\xff" * w)  # Emerald Green
+          row = b"\x00" + (b"\x16\xa3\x4a\xff" * w)
           raw = row * h
           def chunk(tag, data):
               return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
@@ -37,10 +37,11 @@ jobs:
       - name: Compile & Sign Converter APK
         run: |
           mkdir -p build_conv/out/obj build_conv/out/dex build_conv/release
-          BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
-          PLATFORM=$(ls -d "$ANDROID_HOME/platforms/android-"* | sort -V | tail -n 1)
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | grep -E '/[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          PLATFORM=$(ls -d "$ANDROID_HOME/platforms/android-"* | grep -E '/android-[0-9]+$' | sort -V | tail -n 1)
           ANDROID_JAR="$PLATFORM/android.jar"
           API_LEVEL=$(basename "$PLATFORM" | sed 's/android-//')
+          echo "Using BUILD_TOOLS=$BUILD_TOOLS | API_LEVEL=$API_LEVEL"
 
           "$BUILD_TOOLS/aapt2" compile --dir build_conv/res -o build_conv/out/resources.zip
 
@@ -77,9 +78,11 @@ jobs:
             --out build_conv/release/HTML2APK_Converter.apk \
             build_conv/out/aligned.apk
 
-      - name: Upload Converter APK
+          "$BUILD_TOOLS/apksigner" verify --print-certs build_conv/release/HTML2APK_Converter.apk
+          "$BUILD_TOOLS/aapt2" dump badging build_conv/release/HTML2APK_Converter.apk | head -n 5
+
+      - name: Upload Converter APK Zip
         uses: actions/upload-artifact@v7
         with:
           name: HTML2APK_Converter
           path: build_conv/release/HTML2APK_Converter.apk
-          archive: false
