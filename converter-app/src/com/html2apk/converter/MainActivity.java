@@ -1,11 +1,10 @@
 package com.html2apk.converter;
 
 import android.app.Activity;
-import android.app.PendingIntent;
+import android.app.DownloadManager;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageInstaller;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -17,7 +16,6 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
-import android.provider.Settings;
 import android.text.InputType;
 import android.util.Base64;
 import android.view.View;
@@ -58,11 +56,10 @@ public class MainActivity extends Activity {
     private EditText etUser, etRepo, etToken, etAppName, etPkg, etPasteHtml;
     private CheckBox cbAutoDelete;
     private TextView tvFiles, tvIcon, tvStatus;
-    private Button btnBuild, btnInstall;
+    private Button btnBuild, btnOpenDownloads;
 
     private final List<Uri> pickedFiles = new ArrayList<>();
     private Uri pickedIcon = null;
-    private File lastBuiltApk = null;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
     @Override
@@ -136,10 +133,10 @@ public class MainActivity extends Activity {
         tvStatus = addInfo(root, "Ready.");
         tvStatus.setTextColor(Color.parseColor("#1E293B"));
 
-        btnInstall = makeButton("Install Built APK", "#7C3AED");
-        btnInstall.setVisibility(View.GONE);
-        btnInstall.setOnClickListener(v -> installApk());
-        root.addView(btnInstall);
+        btnOpenDownloads = makeButton("Open Downloads Folder", "#7C3AED");
+        btnOpenDownloads.setVisibility(View.GONE);
+        btnOpenDownloads.setOnClickListener(v -> openDownloads());
+        root.addView(btnOpenDownloads);
 
         setContentView(scroll);
     }
@@ -188,7 +185,7 @@ public class MainActivity extends Activity {
 
         final String finalAppName = appName;
         btnBuild.setEnabled(false);
-        btnInstall.setVisibility(View.GONE);
+        btnOpenDownloads.setVisibility(View.GONE);
 
         executor.execute(() -> {
             try {
@@ -266,19 +263,19 @@ public class MainActivity extends Activity {
                     } catch (Exception ignored) {}
                 }
 
-                setStatus("Extracting APK to Downloads...");
+                setStatus("Saving APK to Downloads...");
                 String safeName = finalAppName.replaceAll("[^a-zA-Z0-9_-]", "");
                 if (safeName.isEmpty()) safeName = "app";
                 String outFileName = safeName + ".apk";
 
-                File cacheApk = new File(getCacheDir(), "last_built.apk");
+                File cacheApk = new File(getCacheDir(), "temp_built.apk");
                 extractApkFromZip(artifactZip, cacheApk);
                 saveApkToDownloads(cacheApk, outFileName);
-                lastBuiltApk = cacheApk;
+                cacheApk.delete();
 
                 runOnUiThread(() -> {
-                    tvStatus.setText("Done! Saved to Downloads/" + outFileName);
-                    btnInstall.setVisibility(View.VISIBLE);
+                    tvStatus.setText("Done! Saved to Downloads/" + outFileName + "\nOpen your Files app -> Downloads to install it.");
+                    btnOpenDownloads.setVisibility(View.VISIBLE);
                     btnBuild.setEnabled(true);
                 });
             } catch (Exception e) {
@@ -288,6 +285,14 @@ public class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    private void openDownloads() {
+        try {
+            startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS));
+        } catch (Exception e) {
+            toast("Please open your Files app -> Downloads folder.");
+        }
     }
 
     private byte[] buildBundleZip() throws IOException {
@@ -370,38 +375,6 @@ public class MainActivity extends Activity {
                  OutputStream out = new FileOutputStream(new File(dl, fileName))) {
                 copyStream(in, out);
             }
-        }
-    }
-
-    private void installApk() {
-        if (lastBuiltApk == null || !lastBuiltApk.exists()) return;
-        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
-            toast("Please allow 'Install unknown apps' for HTML2APK, then tap Install again.");
-            startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:" + getPackageName())));
-            return;
-        }
-        try {
-            PackageInstaller installer = getPackageManager().getPackageInstaller();
-            PackageInstaller.SessionParams params =
-                    new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-            int sessionId = installer.createSession(params);
-            PackageInstaller.Session session = installer.openSession(sessionId);
-
-            try (InputStream in = new FileInputStream(lastBuiltApk);
-                 OutputStream out = session.openWrite("app.apk", 0, lastBuiltApk.length())) {
-                copyStream(in, out);
-                session.fsync(out);
-            }
-
-            Intent intent = new Intent(this, InstallReceiver.class);
-            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-            if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
-            PendingIntent pi = PendingIntent.getBroadcast(this, sessionId, intent, flags);
-            session.commit(pi.getIntentSender());
-            session.close();
-        } catch (Exception e) {
-            toast("Install error: " + e.getMessage());
         }
     }
 
