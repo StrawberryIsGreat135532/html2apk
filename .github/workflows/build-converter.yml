@@ -1,0 +1,85 @@
+name: Build Converter App
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-converter:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Generate Converter Icon
+        run: |
+          python3 - << 'EOF'
+          import struct, zlib
+          from pathlib import Path
+
+          res_dir = Path("build_conv/res/mipmap-xxxhdpi")
+          res_dir.mkdir(parents=True, exist_ok=True)
+          w, h = 192, 192
+          row = b"\x00" + (b"\x16\xa3\x4a\xff" * w)  # Emerald Green
+          raw = row * h
+          def chunk(tag, data):
+              return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+          ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+          (res_dir / "ic_launcher.png").write_bytes(png)
+          EOF
+
+      - name: Compile & Sign Converter APK
+        run: |
+          mkdir -p build_conv/out/obj build_conv/out/dex build_conv/release
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          PLATFORM=$(ls -d "$ANDROID_HOME/platforms/android-"* | sort -V | tail -n 1)
+          ANDROID_JAR="$PLATFORM/android.jar"
+          API_LEVEL=$(basename "$PLATFORM" | sed 's/android-//')
+
+          "$BUILD_TOOLS/aapt2" compile --dir build_conv/res -o build_conv/out/resources.zip
+
+          "$BUILD_TOOLS/aapt2" link \
+            -I "$ANDROID_JAR" \
+            --manifest converter-app/AndroidManifest.xml \
+            --min-sdk-version 24 \
+            --target-sdk-version "$API_LEVEL" \
+            --version-code 1 \
+            --version-name "1.0" \
+            -o build_conv/out/unaligned.apk \
+            build_conv/out/resources.zip
+
+          javac --release 11 -classpath "$ANDROID_JAR" -d build_conv/out/obj \
+            $(find converter-app/src -name '*.java')
+
+          "$BUILD_TOOLS/d8" --release --min-api 24 --lib "$ANDROID_JAR" \
+            --output build_conv/out/dex $(find build_conv/out/obj -name '*.class')
+
+          (cd build_conv/out/dex && zip -u ../unaligned.apk classes.dex)
+
+          "$BUILD_TOOLS/zipalign" -p -f 4 build_conv/out/unaligned.apk build_conv/out/aligned.apk
+
+          keytool -genkeypair -keystore build_conv/out/debug.keystore \
+            -storepass android -keypass android -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=HTML2APK,O=Converter,C=US"
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks build_conv/out/debug.keystore \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --out build_conv/release/HTML2APK_Converter.apk \
+            build_conv/out/aligned.apk
+
+      - name: Upload Converter APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: HTML2APK_Converter
+          path: build_conv/release/HTML2APK_Converter.apk
+          archive: false
